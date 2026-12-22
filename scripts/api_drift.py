@@ -2,8 +2,9 @@
 
 The test suite can only compare the catalog with the installed SDK, so it stays green
 however far YNAB moves ahead. This reads the published spec and exits 1 on any difference
-in operations, parameter names, fields, new model enum values or field descriptions. Descriptions count
-because YNAB changes a field's rules by rewording it. The usual fix is an SDK upgrade.
+in operations, parameter names, fields, new model enum values or field descriptions.
+Descriptions count because YNAB changes a field's rules by rewording it. The usual fix is
+an SDK upgrade.
 It does not see changes to routes, required fields or types, or behaviour that YNAB
 describes only in its changelog.
 """
