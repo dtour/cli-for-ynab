@@ -20,11 +20,22 @@ TARGET_FIELDS = (
     "goal_day",
     "goal_cadence",
     "goal_cadence_frequency",
+    "goal_creation_month",
+    "goal_snoozed_at",
 )
 
 
-def usable_category(category: dict) -> None:
-    if category.get("deleted") or category.get("hidden") or category.get("internal"):
+def is_ready_to_assign(category: dict) -> bool:
+    return bool(category.get("internal")) and category.get("name") in {
+        "Inflow: Ready to Assign",
+        "Inflow: To be Budgeted",
+    }
+
+
+def usable_category(category: dict, *, inflow: bool = False) -> None:
+    """Internal categories are refused, except Ready to Assign for an inflow."""
+    internal = category.get("internal") and not (inflow and is_ready_to_assign(category))
+    if category.get("deleted") or category.get("hidden") or internal:
         raise CliError("invalid_category", "Choose an active, visible spending category.", 2)
 
 
@@ -65,8 +76,9 @@ def categorize(client: Client, budget: str, updates: list[dict], *, dry_run: boo
             raise CliError(
                 "category_not_found", "A category is not present in the selected budget.", 4
             )
-        usable_category(category)
-        if tx.get("transfer_account_id") or tx.get("subtransactions"):
+        usable_category(category, inflow=tx["amount"] > 0)
+        transfer = tx.get("transfer_account_id") or tx.get("transfer_transaction_id")
+        if transfer or tx.get("subtransactions"):
             raise CliError(
                 "complex_transaction",
                 f"Transaction {tx['id']} is a transfer or split; "
@@ -92,6 +104,40 @@ def categorize(client: Client, budget: str, updates: list[dict], *, dry_run: boo
         "unchanged": len(updates) - len(changes),
         "result": result,
     }
+
+
+def check_schedule(frequency: str | None, due: str | None) -> None:
+    if frequency == "yearly" and not due:
+        raise CliError(
+            "invalid_target",
+            "A yearly target needs its next due date (--due, or goal_target_date in JSON).",
+            2,
+        )
+    if frequency == "weekly" and due:
+        raise CliError("invalid_target", "A weekly target cannot have a due date.", 2)
+
+
+def check_target(category: dict, changes: dict) -> None:
+    """Refuse target changes that YNAB rejects, or reads differently from how they look."""
+    frequency, due = changes.get("goal_frequency"), changes.get("goal_target_date")
+    check_schedule(frequency, due)
+    card = category.get("category_group_name") == "Credit Card Payments"
+    current = category.get("goal_type")
+    # A card's "Pay Off Balance by Date" target may be 0, because the balance sets it.
+    if changes.get("goal_target") == 0 and not (card and (due or current == "TBD")):
+        raise CliError(
+            "invalid_target",
+            "YNAB removes a target set to 0. To remove it, send null (or use --amount 0).",
+            2,
+        )
+    # A new dated target repeats monthly, except on a credit card payment category.
+    if due and not frequency and not current and not card:
+        raise CliError(
+            "unsupported_target",
+            "YNAB's API cannot create a one-off target: this would ask for the full amount every "
+            "month. Create it in YNAB's app, or set a monthly or yearly frequency.",
+            2,
+        )
 
 
 class Operation(BaseModel):
@@ -124,8 +170,13 @@ class Operation(BaseModel):
                 raise ValueError("Invalid target precondition")
             if not set(self.after) <= allowed or "goal_target" not in self.after:
                 raise ValueError("Invalid target fields")
-            if type(self.after["goal_target"]) is not int or self.after["goal_target"] < 0:
-                raise ValueError("Target must be nonnegative integer milliunits")
+            amount = self.after["goal_target"]
+            # YNAB treats 0 as removal, so removal is only ever written as an explicit null.
+            if amount is None:
+                if len(self.after) > 1:
+                    raise ValueError("Removing a target takes no other fields")
+            elif type(amount) is not int or amount <= 0:
+                raise ValueError("Target must be positive integer milliunits")
             if "goal_frequency" in self.after and self.after["goal_frequency"] not in {
                 "monthly",
                 "weekly",
@@ -134,8 +185,7 @@ class Operation(BaseModel):
                 raise ValueError("Invalid frequency")
             if "goal_target_date" in self.after:
                 parse_date(self.after["goal_target_date"])
-                if "goal_frequency" in self.after:
-                    raise ValueError("Choose frequency or date")
+            check_schedule(self.after.get("goal_frequency"), self.after.get("goal_target_date"))
             if (
                 "goal_needs_whole_amount" in self.after
                 and type(self.after["goal_needs_whole_amount"]) is not bool
@@ -208,6 +258,7 @@ def target(client: Client, budget: str, category_id: str, changes: dict) -> Oper
     usable_category(category)
     if category.get("goal_type") == "DEBT" and set(changes) != {"goal_target"}:
         raise CliError("unsupported_target", "Loan payment targets accept only an amount.", 2)
+    check_target(category, changes)
     return Operation(
         kind="target",
         category_id=category["id"],
@@ -231,7 +282,7 @@ def load_proposal(value: dict) -> Proposal:
         if len(resources) != len(set(resources)):
             raise ValueError("Duplicate operation")
         return result
-    except (ValueError, TypeError, ValidationError) as exc:
+    except (CliError, ValueError, TypeError, ValidationError) as exc:
         raise CliError(
             "invalid_proposal", "Proposal is invalid or has changed. Generate a new preview.", 2
         ) from exc
@@ -248,10 +299,14 @@ def apply(client: Client, plan: Proposal, approval: str) -> dict:
             plan.budget_id, op.category_id, parse_date(op.month) if op.month else None
         )
         usable_category(current)
+        if op.kind == "target":
+            check_target(current, op.after)
         if op.kind == "allocation" and current["budgeted"] == op.after["budgeted"]:
             skipped.append(index)
             continue
-        if any(current.get(key) != value for key, value in op.before.items()):
+        if current["name"] != op.category_name or any(
+            current.get(key) != value for key, value in op.before.items()
+        ):
             raise CliError(
                 "stale_proposal",
                 "A category changed since preview. Generate a new proposal.",

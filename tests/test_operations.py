@@ -39,7 +39,12 @@ def test_routine_categorization_cannot_change_other_fields(fake, extra):
 
 
 @pytest.mark.parametrize(
-    "extra", [{"subtransactions": [{"id": "split"}]}, {"transfer_account_id": "account-2"}]
+    "extra",
+    [
+        {"subtransactions": [{"id": "split"}]},
+        {"transfer_account_id": "account-2"},
+        {"transfer_account_id": None, "transfer_transaction_id": "tx-2"},
+    ],
 )
 def test_categorization_preserves_splits_and_transfers(fake, extra):
     fake.rows[0].update(extra)
@@ -177,3 +182,88 @@ def test_apply_incomplete_shows_why_ynab_rejected_the_write(fake, monkeypatch, k
     assert error.value.details["reason"] == "Goal target is not allowed"
     assert error.value.details["outcome_uncertain"] is False
     assert error.value.message.startswith("Apply stopped: Goal target is not allowed. ")
+
+
+def ready_to_assign(fake, **extra):
+    fake.cats[DINING].update(name="Inflow: Ready to Assign", internal=True, **extra)
+    return [{"id": "tx-1", "category_id": DINING}]
+
+
+def test_income_can_be_categorized_to_ready_to_assign(fake):
+    fake.rows[0]["amount"] = 250000
+    updates = ready_to_assign(fake)
+    operations.categorize(fake, BUDGET, updates, dry_run=False)
+    assert fake.writes[0][2] == updates
+
+
+@pytest.mark.parametrize(
+    ("amount", "extra"),
+    [(-12500, {}), (0, {}), (250000, {"hidden": True}), (250000, {"name": "Uncategorized"})],
+)
+def test_other_internal_categorizations_are_still_refused(fake, amount, extra):
+    fake.rows[0]["amount"] = amount
+    updates = ready_to_assign(fake)
+    fake.cats[DINING].update(extra)
+    with pytest.raises(CliError) as error:
+        operations.categorize(fake, BUDGET, updates, dry_run=False)
+    assert error.value.code == "invalid_category"
+    assert not fake.writes
+
+
+def test_ready_to_assign_cannot_be_allocated_or_targeted(fake):
+    ready_to_assign(fake)
+    with pytest.raises(CliError):
+        operations.allocation(fake, BUDGET, DINING, MONTH, 1000)
+    with pytest.raises(CliError):
+        operations.target(fake, BUDGET, DINING, {"goal_target": 1000})
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        {"goal_target": 0},
+        {"goal_target": None, "goal_frequency": "monthly"},
+        {"goal_target": 1000, "goal_frequency": "yearly"},
+        {"goal_target": 1000, "goal_frequency": "weekly", "goal_target_date": "2027-06-01"},
+    ],
+)
+def test_saved_target_proposals_ynab_would_reject_or_misread_are_invalid(fake, after):
+    op = operations.target(fake, BUDGET, GROCERIES, {"goal_target": 1000})
+    plan = operations.proposal(fake, BUDGET, [op])
+    plan.operations[0].after = after
+    plan.id = plan.digest()
+    with pytest.raises(CliError) as error:
+        operations.load_proposal(plan.model_dump())
+    assert error.value.code == "invalid_proposal"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"name": "Rent"},
+        {"goal_creation_month": "2026-12-01"},
+        {"goal_snoozed_at": "2026-12-01T00:00:00Z"},
+        {"goal_target": 5000},
+    ],
+)
+def test_target_removal_goes_stale_when_the_target_was_replaced(fake, change):
+    fake.cats[GROCERIES].update(goal_type="NEED", goal_target=1000)
+    op = operations.target(fake, BUDGET, GROCERIES, {"goal_target": None})
+    plan = operations.proposal(fake, BUDGET, [op])
+    fake.cats[GROCERIES].update(change)
+    with pytest.raises(CliError) as error:
+        operations.apply(fake, plan, plan.id)
+    assert error.value.code == "stale_proposal"
+    assert not fake.writes
+
+
+def test_card_target_is_rechecked_if_the_category_leaves_the_card_group(fake):
+    fake.cats[GROCERIES]["category_group_name"] = "Credit Card Payments"
+    changes = {"goal_target": 12000000, "goal_target_date": "2027-06-01"}
+    op = operations.target(fake, BUDGET, GROCERIES, changes)
+    plan = operations.proposal(fake, BUDGET, [op])
+    fake.cats[GROCERIES]["category_group_name"] = "Living"
+    with pytest.raises(CliError) as error:
+        operations.apply(fake, plan, plan.id)
+    assert error.value.code == "unsupported_target"
+    assert not fake.writes

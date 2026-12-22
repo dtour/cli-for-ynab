@@ -3,7 +3,7 @@ import subprocess
 import sys
 
 import pytest
-from conftest import BUDGET, GROCERIES, OTHER_BUDGET
+from conftest import BUDGET, DINING, GROCERIES, OTHER_BUDGET
 from typer.testing import CliRunner
 
 from ynab_cli import cli
@@ -196,3 +196,111 @@ def test_process_exit_codes_and_no_tracebacks(args, code):
     assert "Traceback" not in result.stderr
     if code:
         assert json.loads(result.stderr)["error"]
+
+
+def run_target(*options):
+    return runner.invoke(cli.app, ["--budget", "main", "categories", "target", GROCERIES, *options])
+
+
+@pytest.mark.parametrize("frequency", ["yearly", "monthly"])
+def test_recurring_target_accepts_its_next_due_date(wired, frequency):
+    result = run_target("--amount", "1200", "--frequency", frequency, "--due", "2027-06-01")
+    assert result.exit_code == 0, result.exception
+    assert json.loads(result.stdout)["data"]["proposal"]["operations"][0]["after"] == {
+        "goal_target": 1200000,
+        "goal_frequency": frequency,
+        "goal_target_date": "2027-06-01",
+    }
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--amount", "1200", "--frequency", "yearly"],
+        ["--amount", "50", "--frequency", "weekly", "--due", "2027-06-01"],
+        ["--amount", "0", "--frequency", "monthly"],
+        ["--amount", "0", "--due", "2027-06-01"],
+    ],
+)
+def test_targets_ynab_would_reject_or_misread_are_refused(wired, options):
+    result = run_target(*options)
+    assert result.exit_code == 2
+    assert json.loads(result.stderr)["error"]["code"] == "invalid_target"
+    assert not wired.writes
+
+
+def test_zero_target_is_shown_as_a_removal(wired, tmp_path):
+    path = tmp_path / "removal.json"
+    result = run_target("--amount", "0", "--save", str(path))
+    assert result.exit_code == 0, result.exception
+    output = json.loads(result.stdout)
+    assert output["data"]["proposal"]["operations"][0]["after"] == {"goal_target": None}
+    assert "removes" in output["meta"]["warning"]
+    identifier = json.loads(path.read_text())["id"]
+    applied = runner.invoke(cli.app, ["changes", "apply", str(path), "--approve", identifier])
+    assert applied.exit_code == 0, applied.exception
+    assert wired.writes == [("target", BUDGET, GROCERIES, {"goal_target": None})]
+
+
+@pytest.mark.parametrize(
+    ("option", "ids"),
+    [
+        (["--category", GROCERIES], ["split"]),
+        (["--category", DINING], []),
+        (["--payee", "butcher"], ["split"]),
+        (["--payee", "shop"], ["tx-1", "split"]),
+        (["--payee", "gone"], []),
+    ],
+)
+def test_filters_match_the_live_parts_of_a_split(wired, option, ids):
+    wired.rows.append(
+        {
+            **wired.rows[0],
+            "id": "split",
+            "subtransactions": [
+                {"category_id": GROCERIES, "payee_name": "Butcher"},
+                {"category_id": DINING, "payee_name": "Gone", "deleted": True},
+                {"category_id": None, "payee_name": None},
+            ],
+        }
+    )
+    result = runner.invoke(cli.app, ["--budget", "main", "transactions", "list", *option])
+    assert result.exit_code == 0, result.exception
+    rows = json.loads(result.stdout)["data"]["transactions"]
+    assert [row["id"] for row in rows] == ids
+
+
+def test_new_one_off_target_is_refused_because_ynab_would_repeat_it(wired):
+    result = run_target("--amount", "12000", "--due", "2027-06-01")
+    assert result.exit_code == 2
+    error = json.loads(result.stderr)["error"]
+    assert error["code"] == "unsupported_target"
+    assert "every month" in error["message"]
+
+
+@pytest.mark.parametrize(
+    "category", [{"goal_type": "TBD"}, {"category_group_name": "Credit Card Payments"}]
+)
+def test_due_date_is_accepted_where_ynab_does_not_repeat_it(wired, category):
+    wired.cats[GROCERIES].update(category)
+    result = run_target("--amount", "12000", "--due", "2027-06-01")
+    assert result.exit_code == 0, result.exception
+    assert "warning" not in json.loads(result.stdout)["meta"]
+
+
+@pytest.mark.parametrize(
+    ("goal_type", "options", "warned"),
+    [
+        (None, [], True),
+        (None, ["--rollover", "add"], True),
+        (None, ["--frequency", "weekly"], False),
+        ("TBD", [], False),
+    ],
+)
+def test_amount_alone_warns_when_ynab_would_create_a_monthly_target(
+    wired, goal_type, options, warned
+):
+    wired.cats[GROCERIES]["goal_type"] = goal_type
+    result = run_target("--amount", "300", *options)
+    assert result.exit_code == 0, result.exception
+    assert ("monthly" in json.loads(result.stdout)["meta"].get("warning", "")) is warned

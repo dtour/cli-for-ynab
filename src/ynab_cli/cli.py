@@ -226,12 +226,12 @@ def category_view(ctx: typer.Context, category_id: str, month: str | None = None
     )
 
 
-def write_proposal(s: State, ops: list[operations.Operation], save: Path | None):
+def write_proposal(s: State, ops: list[operations.Operation], save: Path | None, **meta):
     plan = operations.proposal(s.client, s.budget, ops)
-    write_saved_proposal(s, plan, save)
+    write_saved_proposal(s, plan, save, **meta)
 
 
-def write_saved_proposal(s: State, plan, save: Path | None):
+def write_saved_proposal(s: State, plan, save: Path | None, **meta):
     if save:
         try:
             # Exclusive creation prevents silently replacing a previously reviewed proposal.
@@ -250,6 +250,7 @@ def write_saved_proposal(s: State, plan, save: Path | None):
         budget=plan.budget_id,
         status="requires_approval",
         saved_to=str(save) if save else None,
+        **meta,
     )
 
 
@@ -299,17 +300,31 @@ class Rollover(StrEnum):
 def category_target(
     ctx: typer.Context,
     category_id: str,
-    amount: Annotated[str, typer.Option(help="Target amount in budget currency.")],
-    frequency: Frequency | None = None,
-    due: Annotated[str | None, typer.Option(help="Target date, YYYY-MM-DD.")] = None,
+    amount: Annotated[
+        str, typer.Option(help="Target amount in budget currency; 0 removes the target.")
+    ],
+    frequency: Annotated[
+        Frequency | None, typer.Option(help="Repeat interval. Yearly also needs --due.")
+    ] = None,
+    due: Annotated[
+        str | None,
+        typer.Option(help="Target date, or the next due date with --frequency, YYYY-MM-DD."),
+    ] = None,
     rollover: Rollover | None = None,
     save: Path | None = None,
 ):
-    if frequency and due:
-        raise CliError("invalid_target", "Choose --frequency or --due.", 2)
+    operations.check_schedule(frequency, due)
     changes = {"goal_target": to_milliunits(amount)}
     if changes["goal_target"] < 0:
         raise CliError("invalid_target", "A target amount must be nonnegative.", 2)
+    meta = {}
+    if changes["goal_target"] == 0:
+        if frequency or due or rollover:
+            raise CliError(
+                "invalid_target", "An amount of 0 removes the target; use it on its own.", 2
+            )
+        changes["goal_target"] = None
+        meta["warning"] = "This removes the category's target."
     if frequency:
         changes["goal_frequency"] = frequency.value
     if due:
@@ -317,7 +332,10 @@ def category_target(
     if rollover:
         changes["goal_needs_whole_amount"] = rollover == Rollover.add
     s = state(ctx)
-    write_proposal(s, [operations.target(s.client, s.budget, category_id, changes)], save)
+    op = operations.target(s.client, s.budget, category_id, changes)
+    if changes["goal_target"] and not (op.before["goal_type"] or frequency or due):
+        meta["warning"] = "This category has no target, so YNAB will ask for this amount monthly."
+    write_proposal(s, [op], save, **meta)
 
 
 def read_json(path: str):
@@ -430,12 +448,23 @@ def api_call(
         s.output.write(result, budget=budget, operation=spec.name)
     else:
         plan = api_operations.preview(s.client, spec.name, budget, values, body)
-        write_saved_proposal(s, plan, save)
+        meta = {}
+        if spec.name == "delete_payee" and "replacement_payee_id" not in values:
+            meta["warning"] = (
+                "No replacement: this payee's transactions and scheduled transactions are left "
+                "with no payee, and its rename rules and locations are deleted."
+            )
+        write_saved_proposal(s, plan, save, **meta)
 
 
 class TransactionKind(StrEnum):
     uncategorized = "uncategorized"
     unapproved = "unapproved"
+
+
+def parts(row: dict) -> list[dict]:
+    """A transaction and the live parts of its split."""
+    return [row, *(part for part in row.get("subtransactions") or [] if not part.get("deleted"))]
 
 
 @transactions_app.command("list")
@@ -445,8 +474,12 @@ def transactions_list(
     until: str | None = None,
     kind: Annotated[TransactionKind | None, typer.Option("--type")] = None,
     account: str | None = None,
-    category: str | None = None,
-    payee: str | None = None,
+    category: Annotated[
+        str | None, typer.Option(help="Category UUID; also matches splits with a part in it.")
+    ] = None,
+    payee: Annotated[
+        str | None, typer.Option(help="Payee name text; also matches parts of a split.")
+    ] = None,
     fields: str | None = None,
     limit: Annotated[int, typer.Option(min=0, help="Maximum rows; 0 returns all.")] = 100,
     knowledge: Annotated[
@@ -472,9 +505,17 @@ def transactions_list(
     if account:
         rows = [row for row in rows if row.get("account_id") == account]
     if category:
-        rows = [row for row in rows if row.get("category_id") == category]
+        rows = [
+            row for row in rows if any(part.get("category_id") == category for part in parts(row))
+        ]
     if payee:
-        rows = [row for row in rows if payee.casefold() in (row.get("payee_name") or "").casefold()]
+        rows = [
+            row
+            for row in rows
+            if any(
+                payee.casefold() in (part.get("payee_name") or "").casefold() for part in parts(row)
+            )
+        ]
     total = len(rows)
     rows = rows[:limit] if limit else rows
     if fields:

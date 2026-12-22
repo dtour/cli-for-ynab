@@ -7,7 +7,8 @@ category name. Category and transaction IDs belong to their selected budget.
 
 The user's policy allows routine categorization automatically. Only the category
 may change. Use `transactions categorize` or `categorize-batch`; ambiguous payees
-should be surfaced to the user. Never guess categorization rules from one example
+should be surfaced to the user. Inflows may go to "Inflow: Ready to Assign" only when they
+are clearly income, not refunds, transfers or card payments. Never guess categorization rules from one example
 and silently apply them across unrelated transactions.
 
 Allocation, target, and general API write commands return proposals. Show the budget,
@@ -23,6 +24,8 @@ assigned amount, not an increment.
 
 Check `meta.truncated` on transaction queries. Use `--limit 0` for complete data
 and an explicit date range for reporting. Default queries cover only 365 days.
+`--category` and `--payee` return a whole split when any part matches, so its `amount`
+can include other categories.
 The spending report handles refunds and split transactions; prefer it to summing
 parent and child transactions yourself.
 
@@ -41,8 +44,13 @@ API reads have no CLI row limit; use explicit date ranges and the endpoint's del
 cursor semantics. API writes produce reviewable proposals by default. Only pure
 transaction categorization can execute automatically; changing any other field
 requires approval. `--save FILE` saves a proposal; `changes apply` handles both
-API and convenience proposals. Imports authorize the import action, whose pending
-records cannot be individually previewed through the API.
+API and convenience proposals.
+
+Before proposing `delete_payee`, say where its transactions go. Without
+`replacement_payee_id` they and its scheduled transactions are left with no payee, and its
+rename rules and locations are deleted. A `goal_target` of `null` removes a target. Pass on
+any `meta.warning` when asking for approval. The API cannot create a one-off target, snooze
+a target or hide a category; send the user to YNAB's own apps for those.
 
 YNAB's explanation for a rejected write is in `error.details.reason`; read it before
 preparing another attempt. Never use YNAB's built-in payees ("Starting Balance",
