@@ -23,8 +23,17 @@ TARGET_FIELDS = (
 )
 
 
-def usable_category(category: dict) -> None:
-    if category.get("deleted") or category.get("hidden") or category.get("internal"):
+def is_ready_to_assign(category: dict) -> bool:
+    return bool(category.get("internal")) and category.get("name") in {
+        "Inflow: Ready to Assign",
+        "Inflow: To be Budgeted",
+    }
+
+
+def usable_category(category: dict, *, inflow: bool = False) -> None:
+    """Internal categories are refused, except Ready to Assign for an inflow."""
+    internal = category.get("internal") and not (inflow and is_ready_to_assign(category))
+    if category.get("deleted") or category.get("hidden") or internal:
         raise CliError("invalid_category", "Choose an active, visible spending category.", 2)
 
 
@@ -65,7 +74,7 @@ def categorize(client: Client, budget: str, updates: list[dict], *, dry_run: boo
             raise CliError(
                 "category_not_found", "A category is not present in the selected budget.", 4
             )
-        usable_category(category)
+        usable_category(category, inflow=tx["amount"] > 0)
         if tx.get("transfer_account_id") or tx.get("subtransactions"):
             raise CliError(
                 "complex_transaction",
@@ -92,6 +101,13 @@ def categorize(client: Client, budget: str, updates: list[dict], *, dry_run: boo
         "unchanged": len(updates) - len(changes),
         "result": result,
     }
+
+
+def check_schedule(frequency: str | None, due: str | None) -> None:
+    if frequency == "yearly" and not due:
+        raise CliError("invalid_target", "A yearly target needs --due, its next due date.", 2)
+    if frequency == "weekly" and due:
+        raise CliError("invalid_target", "A weekly target cannot have a due date.", 2)
 
 
 class Operation(BaseModel):
@@ -124,8 +140,13 @@ class Operation(BaseModel):
                 raise ValueError("Invalid target precondition")
             if not set(self.after) <= allowed or "goal_target" not in self.after:
                 raise ValueError("Invalid target fields")
-            if type(self.after["goal_target"]) is not int or self.after["goal_target"] < 0:
-                raise ValueError("Target must be nonnegative integer milliunits")
+            amount = self.after["goal_target"]
+            # YNAB treats 0 as removal, so removal is only ever written as an explicit null.
+            if amount is None:
+                if len(self.after) > 1:
+                    raise ValueError("Removing a target takes no other fields")
+            elif type(amount) is not int or amount <= 0:
+                raise ValueError("Target must be positive integer milliunits")
             if "goal_frequency" in self.after and self.after["goal_frequency"] not in {
                 "monthly",
                 "weekly",
@@ -134,8 +155,7 @@ class Operation(BaseModel):
                 raise ValueError("Invalid frequency")
             if "goal_target_date" in self.after:
                 parse_date(self.after["goal_target_date"])
-                if "goal_frequency" in self.after:
-                    raise ValueError("Choose frequency or date")
+            check_schedule(self.after.get("goal_frequency"), self.after.get("goal_target_date"))
             if (
                 "goal_needs_whole_amount" in self.after
                 and type(self.after["goal_needs_whole_amount"]) is not bool
@@ -231,7 +251,7 @@ def load_proposal(value: dict) -> Proposal:
         if len(resources) != len(set(resources)):
             raise ValueError("Duplicate operation")
         return result
-    except (ValueError, TypeError, ValidationError) as exc:
+    except (CliError, ValueError, TypeError, ValidationError) as exc:
         raise CliError(
             "invalid_proposal", "Proposal is invalid or has changed. Generate a new preview.", 2
         ) from exc

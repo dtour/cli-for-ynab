@@ -21,6 +21,7 @@ from ynab_cli.errors import CliError
 
 ACCOUNT = "55555555-5555-4555-8555-555555555555"
 PAYEE = "66666666-6666-4666-8666-666666666666"
+OTHER_PAYEE = "77777777-7777-4777-8777-777777777777"
 MONTH = "2026-10-01"
 TX = {"account_id": ACCOUNT, "date": "2026-10-01", "amount": -12500, "category_id": GROCERIES}
 SCHEDULED = {**TX, "frequency": "monthly"}
@@ -72,6 +73,7 @@ ROUTES = {
     "get_payee_by_id": ("GET", f"/payees/{PAYEE}"),
     "create_payee": ("POST", "/payees"),
     "update_payee": ("PATCH", f"/payees/{PAYEE}"),
+    "delete_payee": ("DELETE", f"/payees/{PAYEE}"),
     "get_payee_locations": ("GET", "/payee_locations"),
     "get_payee_location_by_id": ("GET", f"/payee_locations/{PAYEE}"),
     "get_payee_locations_by_payee": ("GET", f"/payees/{PAYEE}/payee_locations"),
@@ -89,7 +91,6 @@ ROUTES = {
     "update_transaction": ("PUT", "/transactions/tx-1"),
     "update_transactions": ("PATCH", "/transactions"),
     "delete_transaction": ("DELETE", "/transactions/tx-1"),
-    "import_transactions": ("POST", "/transactions/import"),
     "get_scheduled_transactions": ("GET", "/scheduled_transactions"),
     "get_scheduled_transaction_by_id": ("GET", "/scheduled_transactions/scheduled-1"),
     "create_scheduled_transaction": ("POST", "/scheduled_transactions"),
@@ -107,6 +108,13 @@ def params_for(name):
 
 
 class ApiFake(FakeClient):
+    def __init__(self):
+        super().__init__()
+        self.payees = {
+            PAYEE: {"id": PAYEE, "name": "Cafe Uno"},
+            OTHER_PAYEE: {"id": OTHER_PAYEE, "name": "Bakery"},
+        }
+
     def invoke(self, operation, budget, params, body=None):
         if endpoint(operation).writes:
             self.writes.append((operation, budget, copy.deepcopy(params), copy.deepcopy(body)))
@@ -119,7 +127,10 @@ class ApiFake(FakeClient):
         if operation == "get_categories":
             return {"category_groups": [{"id": DINING, "name": "Everyday", "categories": []}]}
         if operation == "get_payee_by_id":
-            return {"payee": {"id": PAYEE, "name": "Cafe"}}
+            assert set(params) == {"payee_id"}
+            return {"payee": copy.deepcopy(self.payees[params["payee_id"]])}
+        if operation == "get_payees":
+            return {"payees": copy.deepcopy(list(self.payees.values()))}
         if operation == "get_scheduled_transaction_by_id":
             return {"scheduled_transaction": {"id": "scheduled-1", **SCHEDULED}}
         if operation == "get_plan_by_id":
@@ -146,6 +157,8 @@ def test_registry_covers_every_sdk_operation_and_class():
             ):
                 continue
             discovered[name] = class_name
+    # YNAB retired this endpoint: it accepts requests but imports nothing.
+    assert discovered.pop("import_transactions") == "TransactionsApi"
     assert discovered == {name: spec.api_class.__name__ for name, spec in ENDPOINTS.items()}
     assert len(discovered) == 44
     assert sum(spec.writes for spec in ENDPOINTS.values()) == 16
@@ -355,7 +368,7 @@ def test_creation_cannot_be_replayed(api_fake):
 
 
 def test_uncertain_write_cannot_be_replayed(api_fake, monkeypatch):
-    plan = api_operations.preview(api_fake, "import_transactions", BUDGET, {}, None)
+    plan = api_operations.preview(api_fake, "create_payee", BUDGET, {}, BODIES["create_payee"])
     invoke = Mock(side_effect=CliError("network_error", "timeout", 5))
     monkeypatch.setattr(api_fake, "invoke", invoke)
     with pytest.raises(CliError) as error:
@@ -424,7 +437,14 @@ def test_successful_creation_parses_real_sdk_201(monkeypatch):
             body=json.dumps(
                 {
                     "data": {
-                        "payee": {"id": PAYEE, "name": "Cafe", "deleted": False},
+                        "payee": {
+                            "id": PAYEE,
+                            "name": "Cafe",
+                            "hidden": False,
+                            "categorization": "fixed",
+                            "default_category_id": GROCERIES,
+                            "deleted": False,
+                        },
                         "server_knowledge": 7,
                     }
                 }
@@ -436,6 +456,7 @@ def test_successful_creation_parses_real_sdk_201(monkeypatch):
     monkeypatch.setattr(client._api.rest_client, "request", Mock(return_value=response))
     result = client.invoke("create_payee", BUDGET, {}, BODIES["create_payee"])
     assert result["payee"]["id"] == PAYEE
+    assert result["payee"]["default_category_id"] == GROCERIES
     assert result["server_knowledge"] == 7
     client.close()
 
@@ -655,7 +676,7 @@ def test_rejected_write_shows_ynab_reason_with_token_redacted(api_fake, ynab_rej
 
 
 def test_uncertain_write_failure_keeps_its_own_message_as_reason(api_fake, monkeypatch):
-    plan = api_operations.preview(api_fake, "import_transactions", BUDGET, {}, None)
+    plan = api_operations.preview(api_fake, "create_payee", BUDGET, {}, BODIES["create_payee"])
     failure = CliError("network_error", "YNAB could not be reached reliably", 5)
     monkeypatch.setattr(api_fake, "invoke", Mock(side_effect=failure))
     with pytest.raises(CliError) as error:
@@ -746,3 +767,115 @@ def test_ordinary_payee_names_still_preview(name, api_fake):
     body = {"transaction": {**TX, "payee_name": name}}
     plan = api_operations.preview(api_fake, "create_transaction", BUDGET, {}, body)
     assert plan.body["transaction"]["payee_name"] == name
+
+
+def delete_payee(api_fake, **params):
+    return api_operations.preview(
+        api_fake, "delete_payee", BUDGET, {"payee_id": PAYEE, **params}, None
+    )
+
+
+def test_deleting_a_payee_shows_it_and_its_replacement_before_approval(api_fake):
+    plan = delete_payee(api_fake, replacement_payee_id=OTHER_PAYEE)
+    assert plan.before["payee"]["name"] == "Cafe Uno"
+    assert plan.before["replacement_payee"]["name"] == "Bakery"
+    assert not api_fake.writes
+    api_operations.apply(api_fake, plan, plan.id)
+    params = {"payee_id": PAYEE, "replacement_payee_id": OTHER_PAYEE}
+    assert api_fake.writes == [("delete_payee", BUDGET, params, None)]
+
+
+@pytest.mark.parametrize("changed", [PAYEE, OTHER_PAYEE])
+def test_payee_deletion_goes_stale_when_either_payee_changes(api_fake, changed):
+    plan = delete_payee(api_fake, replacement_payee_id=OTHER_PAYEE)
+    api_fake.payees[changed]["name"] = "Renamed"
+    with pytest.raises(CliError) as error:
+        api_operations.apply(api_fake, plan, plan.id)
+    assert error.value.code == "stale_proposal"
+    assert not api_fake.writes
+
+
+@pytest.mark.parametrize("removed", [PAYEE, OTHER_PAYEE])
+def test_deleted_payees_cannot_be_deleted_or_receive_transactions(api_fake, removed):
+    api_fake.payees[removed]["deleted"] = True
+    with pytest.raises(CliError) as error:
+        delete_payee(api_fake, replacement_payee_id=OTHER_PAYEE)
+    assert error.value.code == "not_found"
+
+
+def test_payee_deletions_ynab_would_reject_are_refused(api_fake):
+    with pytest.raises(CliError) as error:
+        delete_payee(api_fake, replacement_payee_id=PAYEE)
+    assert error.value.code == "invalid_payee"
+    api_fake.payees[OTHER_PAYEE]["transfer_account_id"] = ACCOUNT
+    with pytest.raises(CliError) as error:
+        delete_payee(api_fake, replacement_payee_id=OTHER_PAYEE)
+    assert error.value.code == "invalid_payee"
+    api_fake.payees[PAYEE]["name"] = "Starting Balance"
+    with pytest.raises(CliError) as error:
+        delete_payee(api_fake)
+    assert error.value.code == "reserved_payee"
+
+
+@pytest.mark.parametrize("operation", ["create_payee", "update_payee"])
+@pytest.mark.parametrize(
+    ("name", "code"),
+    [
+        ("Starting Balance", "reserved_payee"),
+        ("starting balance 2", "reserved_payee"),
+        ("Transfer : Savings", "reserved_payee"),
+        ("BAKERY", "duplicate_payee"),
+    ],
+)
+def test_payee_names_ynab_would_reject_are_refused(api_fake, operation, name, code):
+    with pytest.raises(CliError) as error:
+        api_operations.preview(
+            api_fake, operation, BUDGET, params_for(operation), {"payee": {"name": name}}
+        )
+    assert error.value.code == code
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"hidden": True},
+        {"name": "CAFE UNO"},
+        {"categorization": "fixed", "default_category_id": GROCERIES},
+    ],
+)
+def test_ordinary_payee_updates_preview(api_fake, change):
+    params = params_for("update_payee")
+    plan = api_operations.preview(api_fake, "update_payee", BUDGET, params, {"payee": change})
+    assert plan.body == {"payee": change}
+
+
+def test_builtin_payee_keeps_its_name_when_other_fields_change(api_fake):
+    api_fake.payees[PAYEE]["name"] = "Starting Balance"
+    body = {"payee": {"name": "Starting Balance", "hidden": True}}
+    plan = api_operations.preview(
+        api_fake, "update_payee", BUDGET, params_for("update_payee"), body
+    )
+    assert plan.body == body
+
+
+def test_transfer_payees_cannot_be_updated(api_fake):
+    api_fake.payees[PAYEE]["transfer_account_id"] = ACCOUNT
+    with pytest.raises(CliError) as error:
+        api_operations.preview(
+            api_fake,
+            "update_payee",
+            BUDGET,
+            params_for("update_payee"),
+            {"payee": {"hidden": True}},
+        )
+    assert error.value.code == "invalid_payee"
+
+
+def test_removing_a_target_sends_an_explicit_null(monkeypatch):
+    client = Client("synthetic-token")
+    transport = Mock(side_effect=ApiException(status=400))
+    monkeypatch.setattr(client._api.rest_client, "request", transport)
+    with pytest.raises(CliError):
+        client.target(BUDGET, GROCERIES, {"goal_target": None})
+    assert transport.call_args.kwargs["body"] == {"category": {"goal_target": None}}
+    client.close()

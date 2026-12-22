@@ -120,12 +120,52 @@ def reject_reserved_payees(value, path: str = "body") -> None:
             reject_reserved_payees(item, f"{path}[{index}]")
 
 
+def check_payee_change(
+    client: Client, operation: str, budget: str, body: dict | None, before: dict | None
+) -> None:
+    """Refuse payee changes YNAB would reject, since a rejected proposal is spent."""
+    if operation not in {"create_payee", "update_payee", "delete_payee"}:
+        return
+    current = (before or {}).get("payee", {})
+    replacement = (before or {}).get("replacement_payee", {})
+    if current.get("transfer_account_id") or replacement.get("transfer_account_id"):
+        raise CliError(
+            "invalid_payee", "Transfer payees cannot be changed, deleted or used as a target.", 2
+        )
+    if operation == "delete_payee":
+        if (current.get("name") or "").strip().casefold() in RESERVED_PAYEES:
+            raise CliError("reserved_payee", "YNAB's built-in payees cannot be deleted.", 2)
+        if replacement.get("id") == current["id"]:
+            raise CliError("invalid_payee", "Choose a different replacement payee.", 2)
+        return
+    name = body["payee"].get("name")
+    if name is None or name == current.get("name"):
+        return
+    if name.strip().casefold().startswith(("transfer : ", *RESERVED_PAYEES)):
+        raise CliError(
+            "reserved_payee", "Payee names cannot start with a built-in YNAB payee name.", 2
+        )
+    for payee in client.invoke("get_payees", budget, {})["payees"]:
+        if (
+            not payee.get("deleted")
+            and payee["id"] != current.get("id")
+            and payee["name"].casefold() == name.casefold()
+        ):
+            raise CliError(
+                "duplicate_payee",
+                "Another payee already has this name.",
+                2,
+                details={"payee_id": payee["id"], "name": payee["name"]},
+            )
+
+
 SINGLE_READS = {
     "update_transaction": ("get_transaction_by_id", "transaction"),
     "delete_transaction": ("get_transaction_by_id", "transaction"),
     "update_scheduled_transaction": ("get_scheduled_transaction_by_id", "scheduled_transaction"),
     "delete_scheduled_transaction": ("get_scheduled_transaction_by_id", "scheduled_transaction"),
     "update_payee": ("get_payee_by_id", "payee"),
+    "delete_payee": ("get_payee_by_id", "payee"),
     "update_category": ("get_category_by_id", "category"),
     "update_month_category": ("get_month_category_by_id", "category"),
 }
@@ -136,10 +176,16 @@ def snapshot(
 ) -> dict | None:
     if operation in SINGLE_READS:
         read, key = SINGLE_READS[operation]
-        value = client.invoke(read, budget, params)[key]
-        if value.get("deleted"):
+        params = dict(params)
+        replacement = params.pop("replacement_payee_id", None)
+        before = {key: client.invoke(read, budget, params)[key]}
+        if replacement:
+            before["replacement_payee"] = client.invoke(read, budget, {"payee_id": replacement})[
+                key
+            ]
+        if any(value.get("deleted") for value in before.values()):
             raise CliError("not_found", "The selected record was deleted.", 4)
-        return {key: value}
+        return before
     if operation == "update_category_group":
         groups = client.invoke("get_categories", budget, {})["category_groups"]
         matches = [
@@ -192,6 +238,8 @@ def preview(
         identity = client.invoke("get_plan_by_id", budget, {})["plan"]
     else:
         identity = client.plan(budget)
+    before = snapshot(client, spec.name, identity["id"], params, body)
+    check_payee_change(client, spec.name, identity["id"], body, before)
     plan = ApiProposal(
         created_at=datetime.now(UTC).isoformat(),
         budget_id=identity["id"],
@@ -200,7 +248,7 @@ def preview(
         operation=spec.name,
         params=params,
         body=body,
-        before=snapshot(client, spec.name, identity["id"], params, body),
+        before=before,
     )
     plan.id = plan.digest()
     return plan
