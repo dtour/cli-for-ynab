@@ -69,6 +69,11 @@ ynab --budget BUDGET_ID transactions categorize TRANSACTION_ID --category CATEGO
 ynab --budget BUDGET_ID transactions categorize-batch --file categorizations.json
 ```
 
+`--type uncategorized` lists only what needs a category. It leaves out tracking accounts and
+transfers between budget accounts, which YNAB never categorizes, and counts them in
+`meta.excluded`. A transfer to a tracking account does need one, so it stays. For YNAB's
+unfiltered list or a delta cursor, use `api call get_transactions` with `type` in `--params`.
+
 `--category` and `--payee` also match a split when any of its parts matches. The whole
 transaction is returned, so its `amount` is the split's total; use `reports spending`
 for category totals.
@@ -165,7 +170,7 @@ its currency. Amounts from different budgets/currencies are never combined.
 
 ## Complete API access
 
-Version 0.3.0 covers all **44 working operations** in the pinned `ynab==6.0.0` SDK:
+Version 0.3.1 covers all **44 working operations** in the pinned `ynab==6.0.0` SDK:
 28 reads and 16 writes across 10 API classes. It leaves out `import_transactions`, which
 YNAB retired: linked accounts now import automatically. A coverage test compares the
 registered operations with the installed SDK, and a weekly check compares both with

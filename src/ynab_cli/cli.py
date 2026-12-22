@@ -25,7 +25,7 @@ from ynab_cli.dates import month_range, parse_date, parse_month
 from ynab_cli.errors import CliError
 from ynab_cli.money import to_milliunits
 from ynab_cli.output import Output
-from ynab_cli.reports import spending
+from ynab_cli.reports import needs_category, spending
 
 
 def emit_error(error: CliError) -> None:
@@ -472,7 +472,13 @@ def transactions_list(
     ctx: typer.Context,
     since: str | None = None,
     until: str | None = None,
-    kind: Annotated[TransactionKind | None, typer.Option("--type")] = None,
+    kind: Annotated[
+        TransactionKind | None,
+        typer.Option(
+            "--type",
+            help="uncategorized lists only transactions that need a category.",
+        ),
+    ] = None,
     account: str | None = None,
     category: Annotated[
         str | None, typer.Option(help="Category UUID; also matches splits with a part in it.")
@@ -490,11 +496,14 @@ def transactions_list(
     end = parse_date(until) if until else date.today()
     if start > end:
         raise CliError("invalid_range", "--since must be on or before --until.", 2)
-    if knowledge is not None and (not since or limit or account or category or payee or fields):
+    pending = kind is TransactionKind.uncategorized
+    if knowledge is not None and (
+        not since or limit or account or category or payee or fields or pending
+    ):
         raise CliError(
             "invalid_delta_query",
             "Delta queries require explicit --since, --limit 0, "
-            "and no local filters or field selection.",
+            "and no local filters (including --type uncategorized) or field selection.",
             2,
         )
     s = state(ctx)
@@ -516,12 +525,15 @@ def transactions_list(
                 payee.casefold() in (part.get("payee_name") or "").casefold() for part in parts(row)
             )
         ]
+    meta = {}
+    if pending:
+        rows, meta["excluded"] = needs_category(rows, s.client.accounts(s.budget))
     total = len(rows)
     rows = rows[:limit] if limit else rows
     if fields:
         names = [name.strip() for name in fields.split(",")]
         rows = [{name: row.get(name) for name in names} for row in rows]
-    complete = len(rows) == total and not (account or category or payee or fields)
+    complete = len(rows) == total and not (account or category or payee or fields or pending)
     s.output.write(
         {
             "transactions": rows,
@@ -533,6 +545,7 @@ def transactions_list(
         total_count=total,
         returned_count=len(rows),
         truncated=len(rows) < total,
+        **meta,
     )
 
 

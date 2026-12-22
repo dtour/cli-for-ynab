@@ -1,6 +1,7 @@
+import pytest
 from conftest import BUDGET, DINING, GROCERIES
 
-from ynab_cli.reports import spending
+from ynab_cli.reports import needs_category, spending
 
 
 def test_spending_counts_split_children_once_refunds_and_excludes_transfers(fake):
@@ -61,3 +62,44 @@ def test_reports_do_not_require_spending_to_be_positive(fake):
         group_by="month",
     )
     assert result["net_spending"] == -2000
+
+
+@pytest.mark.parametrize(
+    ("row", "kept"),
+    [
+        ({"category_id": None}, True),
+        ({"category_id": None, "transfer_account_id": "savings"}, False),
+        ({"category_id": None, "transfer_account_id": "pension"}, True),
+        ({"category_id": None, "transfer_account_id": "unknown"}, True),
+        ({"category_id": None, "account_id": "pension"}, False),
+        ({"category_id": None, "account_id": "unknown"}, True),
+        ({"subtransactions": [{"category_id": "food"}, {"category_id": None}]}, True),
+        (
+            {
+                "subtransactions": [
+                    {"category_id": None, "deleted": True},
+                    {"category_id": None, "transfer_account_id": "savings"},
+                ]
+            },
+            False,
+        ),
+        (
+            {
+                "subtransactions": [
+                    {"category_id": None, "transfer_account_id": "savings"},
+                    {"category_id": None},
+                ]
+            },
+            True,
+        ),
+    ],
+)
+def test_needs_category_keeps_anything_it_cannot_rule_out(row, kept):
+    accounts = [
+        {"id": "current", "on_budget": True},
+        {"id": "savings", "on_budget": True},
+        {"id": "pension", "on_budget": False},
+    ]
+    rows, excluded = needs_category([{"account_id": "current", **row}], accounts)
+    assert bool(rows) is kept
+    assert sum(excluded.values()) == (not kept)
