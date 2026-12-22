@@ -6,6 +6,26 @@ from ynab_cli.money import from_milliunits
 from ynab_cli.operations import is_ready_to_assign
 
 
+def needs_category(transactions: list[dict], accounts: list[dict]) -> tuple[list[dict], dict]:
+    """Drop the uncategorized rows YNAB never asks anyone to categorize, and count them."""
+    tracking = {account["id"] for account in accounts if account.get("on_budget") is False}
+    budgeted = {account["id"] for account in accounts if account.get("on_budget")}
+    excluded = {"transfers": 0, "tracking_accounts": 0}
+    rows = []
+    for tx in transactions:
+        if tx.get("account_id") in tracking:
+            excluded["tracking_accounts"] += 1
+            continue
+        parts = [part for part in tx.get("subtransactions") or [] if not part.get("deleted")]
+        pending = [entry for entry in parts or [tx] if not entry.get("category_id")]
+        # A transfer to a tracking account leaves the budget, so it does need a category.
+        if pending and all(entry.get("transfer_account_id") in budgeted for entry in pending):
+            excluded["transfers"] += 1
+            continue
+        rows.append(tx)
+    return rows, excluded
+
+
 def spending(
     transactions: list[dict],
     groups: list[dict],

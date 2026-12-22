@@ -103,6 +103,49 @@ def test_delta_queries_require_complete_results(wired):
     assert not wired.reads
 
 
+def test_delta_queries_cannot_be_narrowed_to_rows_needing_a_category(wired):
+    options = ["--knowledge", "17", "--since", "2026-01-01", "--limit", "0"]
+    result = runner.invoke(
+        cli.app,
+        ["--budget", "main", "transactions", "list", *options, "--type", "uncategorized"],
+    )
+    assert result.exit_code == 2
+    assert json.loads(result.stderr)["error"]["code"] == "invalid_delta_query"
+    assert not wired.reads
+
+
+def test_uncategorized_lists_only_rows_that_need_a_category(wired, monkeypatch):
+    accounts = [
+        {"id": "account-1", "name": "Current", "on_budget": True},
+        {"id": "savings", "name": "Savings", "on_budget": True},
+        {"id": "pension", "name": "Pension", "on_budget": False},
+    ]
+    monkeypatch.setattr(wired, "accounts", lambda budget: accounts)
+    row = wired.rows[0]
+    wired.rows += [
+        {**row, "id": "between-accounts", "transfer_account_id": "savings"},
+        {**row, "id": "in-tracking-account", "account_id": "pension"},
+        {**row, "id": "to-tracking-account", "transfer_account_id": "pension"},
+    ]
+    command = ["--budget", "main", "transactions", "list", "--limit", "0"]
+    result = runner.invoke(cli.app, [*command, "--type", "uncategorized"])
+    assert result.exit_code == 0, result.exception
+    output = json.loads(result.stdout)
+    ids = [item["id"] for item in output["data"]["transactions"]]
+    assert ids == ["tx-1", "to-tracking-account"]
+    assert output["meta"]["total_count"] == 2
+    assert output["meta"]["excluded"] == {"transfers": 1, "tracking_accounts": 1}
+    assert output["data"]["server_knowledge"] is None
+
+    filtered = runner.invoke(cli.app, [*command, "--type", "uncategorized", "--account", "pension"])
+    meta = json.loads(filtered.stdout)["meta"]
+    assert meta["excluded"] == {"transfers": 0, "tracking_accounts": 1}
+
+    everything = json.loads(runner.invoke(cli.app, command).stdout)
+    assert everything["meta"]["total_count"] == 4
+    assert "excluded" not in everything["meta"]
+
+
 def test_delta_query_forwards_cursor_and_retains_tombstones(wired):
     wired.rows = [{"id": "deleted-id", "deleted": True}]
     result = runner.invoke(

@@ -24,6 +24,8 @@ assigned amount, not an increment.
 
 Check `meta.truncated` on transaction queries. Use `--limit 0` for complete data
 and an explicit date range for reporting. Default queries cover only 365 days.
+`--type uncategorized` returns only rows that need a category; `meta.excluded` counts the
+transfers and tracking-account rows left out.
 `--category` and `--payee` return a whole split when any part matches, so its `amount`
 can include other categories.
 The spending report handles refunds and split transactions; prefer it to summing
