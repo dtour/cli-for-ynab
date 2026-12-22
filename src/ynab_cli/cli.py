@@ -332,7 +332,10 @@ def category_target(
     if rollover:
         changes["goal_needs_whole_amount"] = rollover == Rollover.add
     s = state(ctx)
-    write_proposal(s, [operations.target(s.client, s.budget, category_id, changes)], save, **meta)
+    op = operations.target(s.client, s.budget, category_id, changes)
+    if changes["goal_target"] and not (op.before["goal_type"] or frequency or due):
+        meta["warning"] = "This category has no target, so YNAB will ask for this amount monthly."
+    write_proposal(s, [op], save, **meta)
 
 
 def read_json(path: str):

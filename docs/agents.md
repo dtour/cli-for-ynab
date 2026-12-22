@@ -48,8 +48,9 @@ API and convenience proposals.
 
 Before proposing `delete_payee`, say where its transactions go: to `replacement_payee_id`,
 or to no payee at all if you omit it. A `goal_target` of `null` or 0 removes a target; say so
-when asking for approval. The API cannot snooze a target or hide a category; send the user
-to YNAB's own apps for those.
+when asking for approval. The API cannot create a one-off target, snooze a target or hide a
+category; send the user to YNAB's own apps for those. A date sent for a category with no
+target creates one that asks for the full amount every month, including through `api call`.
 
 YNAB's explanation for a rejected write is in `error.details.reason`; read it before
 preparing another attempt. Never use YNAB's built-in payees ("Starting Balance",

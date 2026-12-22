@@ -228,6 +228,19 @@ def target(client: Client, budget: str, category_id: str, changes: dict) -> Oper
     usable_category(category)
     if category.get("goal_type") == "DEBT" and set(changes) != {"goal_target"}:
         raise CliError("unsupported_target", "Loan payment targets accept only an amount.", 2)
+    # YNAB makes a new dated target repeat monthly, except on a credit card payment category.
+    if (
+        not category.get("goal_type")
+        and category.get("category_group_name") != "Credit Card Payments"
+        and "goal_target_date" in changes
+        and "goal_frequency" not in changes
+    ):
+        raise CliError(
+            "unsupported_target",
+            "YNAB's API cannot create a one-off target: this would ask for the full amount every "
+            "month. Create it in YNAB's app, or repeat it with --frequency monthly or yearly.",
+            2,
+        )
     return Operation(
         kind="target",
         category_id=category["id"],

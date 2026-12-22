@@ -104,8 +104,6 @@ ynab --budget BUDGET_ID categories move --from SOURCE_UUID --to DESTINATION_UUID
   --month 2026-10 --amount 50.00 --save move.json
 ynab --budget BUDGET_ID categories target CATEGORY_UUID --amount 300.00 \
   --frequency monthly --rollover refill --save target.json
-ynab --budget BUDGET_ID categories target CATEGORY_UUID --amount 1200.00 \
-  --due 2027-06-01 --save dated-target.json
 ynab --budget BUDGET_ID categories target CATEGORY_UUID --amount 600.00 \
   --frequency yearly --due 2027-06-01 --save yearly-target.json
 ynab --budget BUDGET_ID categories target CATEGORY_UUID --amount 0 --save no-target.json
@@ -119,8 +117,13 @@ date, or the next due date of a monthly or yearly target. Yearly targets require
 weekly targets do not accept it. `--amount 0` removes the target, shown in the proposal as
 `"goal_target": null`. `--rollover refill` or `add` controls the API's refill/set-aside behavior.
 Loan payment targets accept an amount only. Other target combinations remain
-subject to YNAB's API validation. The API does not expose every option available in
-YNAB's own apps: it cannot snooze a target or hide a category.
+subject to YNAB's API validation.
+
+YNAB's API cannot create a one-off target such as "Have a balance of 12,000 by June". On a
+category with no target it always creates a repeating one, so `--due` there needs
+`--frequency`, and an amount on its own carries a warning that it is monthly. Create one-off
+targets in YNAB's own apps; `--amount` and `--due` can then change them, and YNAB keeps
+their schedule. The API also cannot snooze a target or hide a category.
 
 After the user reviews the proposal's budget, categories, values, and effects:
 
