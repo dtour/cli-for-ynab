@@ -117,3 +117,21 @@ def test_timeout_does_not_retry_write(client, monkeypatch):
         client.categorize(BUDGET, [{"id": "tx-1", "category_id": GROCERIES}])
     assert error.value.code == "network_error"
     assert transport.call_count == 1
+
+
+def test_account_without_a_transfer_payee_is_readable(client, monkeypatch):
+    account = {
+        "id": GROCERIES,
+        "name": "Current",
+        "type": "checking",
+        "on_budget": True,
+        "closed": False,
+        "note": None,
+        "balance": 1000,
+        "cleared_balance": 1000,
+        "uncleared_balance": 0,
+        "transfer_payee_id": None,
+        "deleted": False,
+    }
+    respond(client, monkeypatch, {"data": {"accounts": [account], "server_knowledge": 5}})
+    assert client.accounts(BUDGET)[0]["transfer_payee_id"] is None

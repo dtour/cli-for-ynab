@@ -14,6 +14,8 @@
 | `docs/agents.md` | Guide bundled into `ynab guide` |
 | `uv.lock` | Exact development and runtime dependency versions |
 | `scripts/release_assets.py` | Build versioned assets and the Homebrew formula |
+| `scripts/api_drift.py` | Compare YNAB's live API spec with the catalog and SDK |
+| `.github/workflows/api-drift.yml` | Run that comparison weekly and on pull requests |
 | `.github/workflows/check.yml` | Shared lint, test, and build matrix for CI and releases |
 | `.github/dependabot.yml` | Weekly dependency and GitHub Actions update proposals |
 | `dtour/homebrew-tools` | Published formula and Homebrew install tests |
@@ -47,6 +49,16 @@ and run the checks above. YNAB is explicitly pinned in `pyproject.toml`; update
 that pin deliberately after reviewing its API changes. The catalog test detects
 SDK methods that need adding or updating. For a new SDK operation, update the
 catalog, policy, test coverage, README, and Homebrew operation-count check.
+
+The catalog test only sees the installed SDK. `uv run scripts/api_drift.py` compares the
+catalog and SDK with YNAB's live API spec, including field descriptions, because YNAB
+changes a field's rules by rewording it. It does not see changes to routes, required fields
+or types, or behaviour described only in the changelog. It runs weekly and on pull requests as a separate
+check that does not block merging. When it fails, read YNAB's
+[changelog](https://api.ynab.com/#changelog), upgrade the SDK pin, and check the convenience
+commands against any rule that changed. If the SDK has not caught up yet, the check stays
+red until it does. GitHub pauses scheduled workflows after 60 days without repository
+activity; re-enable it from the Actions tab.
 
 Review pinned GitHub Actions and uv versions when updating dependencies. The shared
 checks and release job use the same versions. Review GitHub dependency alerts as

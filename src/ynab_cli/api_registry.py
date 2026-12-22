@@ -15,6 +15,7 @@ from ynab_cli.errors import CliError
 from ynab_cli.money import MAX_MILLIUNITS
 
 # Explicit registration means an SDK upgrade cannot silently expose a new write.
+# import_transactions is left out: YNAB retired it and it no longer imports anything.
 CATALOG = {
     "UserApi": "get_user",
     "PlansApi": "get_plans get_plan_by_id get_plan_settings_by_id",
@@ -25,7 +26,7 @@ CATALOG = {
         "update_month_category"
     ),
     "MonthsApi": "get_plan_months get_plan_month",
-    "PayeesApi": "get_payees get_payee_by_id create_payee update_payee",
+    "PayeesApi": "get_payees get_payee_by_id create_payee update_payee delete_payee",
     "PayeeLocationsApi": (
         "get_payee_locations get_payee_location_by_id get_payee_locations_by_payee"
     ),
@@ -36,8 +37,7 @@ CATALOG = {
     "TransactionsApi": (
         "get_transactions get_transaction_by_id get_transactions_by_account "
         "get_transactions_by_category get_transactions_by_month get_transactions_by_payee "
-        "create_transaction update_transaction update_transactions delete_transaction "
-        "import_transactions"
+        "create_transaction update_transaction update_transactions delete_transaction"
     ),
     "ScheduledTransactionsApi": (
         "get_scheduled_transactions get_scheduled_transaction_by_id "

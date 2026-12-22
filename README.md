@@ -1,6 +1,6 @@
 # CLI for YNAB
 
-A JSON CLI for YNAB budgets. Every operation in YNAB's
+A JSON CLI for YNAB budgets. Every working operation in YNAB's
 official Python SDK is available, alongside convenience commands for categorizing,
 allocating money, setting targets, and reporting. This project is independent of YNAB.
 
@@ -69,6 +69,15 @@ ynab --budget BUDGET_ID transactions categorize TRANSACTION_ID --category CATEGO
 ynab --budget BUDGET_ID transactions categorize-batch --file categorizations.json
 ```
 
+`--type uncategorized` lists only what needs a category. It leaves out tracking accounts and
+transfers between budget accounts, which YNAB never categorizes, and counts them in
+`meta.excluded`. A transfer to a tracking account does need one, so it stays. For YNAB's
+unfiltered list or a delta cursor, use `api call get_transactions` with `type` in `--params`.
+
+`--category` and `--payee` also match a split when any of its parts matches. The whole
+transaction is returned, so its `amount` is the split's total; use `reports spending`
+for category totals.
+
 Batch input is an array of up to 100 entries containing only `id` and
 `category_id`. Use `--file -` to read stdin:
 
@@ -78,7 +87,8 @@ Batch input is an array of up to 100 entries containing only `id` and
 
 Routine categorization changes only the category. It validates the entire batch
 before writing, preserves other fields, skips records already categorized as
-requested, and refuses to replace split or transfer structures. It never deletes
+requested, and refuses to replace split or transfer structures. Inflows can be
+categorized to "Inflow: Ready to Assign"; other internal categories are refused. It never deletes
 and recreates a transaction. It does not make categorization decisions itself;
 the agent supplies the mapping.
 
@@ -99,18 +109,27 @@ ynab --budget BUDGET_ID categories move --from SOURCE_UUID --to DESTINATION_UUID
   --month 2026-10 --amount 50.00 --save move.json
 ynab --budget BUDGET_ID categories target CATEGORY_UUID --amount 300.00 \
   --frequency monthly --rollover refill --save target.json
-ynab --budget BUDGET_ID categories target CATEGORY_UUID --amount 1200.00 \
-  --due 2027-06-01 --save dated-target.json
+ynab --budget BUDGET_ID categories target CATEGORY_UUID --amount 600.00 \
+  --frequency yearly --due 2027-06-01 --save yearly-target.json
+ynab --budget BUDGET_ID categories target CATEGORY_UUID --amount 0 --save no-target.json
 ```
 
 These commands produce proposals and do not change YNAB. `allocate --amount`
 sets the **total assigned amount** for that category and month. `move` subtracts
 from one category and adds to another within the same budget and month.
 `--frequency` supports monthly, weekly, and yearly targets; `--due` sets a target
-date. `--rollover refill` or `add` controls the API's refill/set-aside behavior.
+date, or the next due date of a monthly or yearly target. Yearly targets require it;
+weekly targets do not accept it. `--amount 0` removes the target, shown in the proposal as
+`"goal_target": null`. `--rollover refill` or `add` controls the API's refill/set-aside behavior.
 Loan payment targets accept an amount only. Other target combinations remain
-subject to YNAB's API validation. The API does not expose every target option
-available in YNAB's UI.
+subject to YNAB's API validation.
+
+YNAB's API cannot create a one-off target such as "Have a balance of 12,000 by June". On a
+category with no target it creates a repeating one, so `--due` there needs `--frequency`,
+and an amount on its own carries a warning that it is monthly. Credit card payment
+categories are the exception: a dated target there is "Pay Off Balance by Date". Create one-off
+targets in YNAB's own apps; `--amount` and `--due` can then change them, and YNAB keeps
+their schedule. The API also cannot snooze a target or hide a category.
 
 After the user reviews the proposal's budget, categories, values, and effects:
 
@@ -151,9 +170,11 @@ its currency. Amounts from different budgets/currencies are never combined.
 
 ## Complete API access
 
-Version 0.2.1 covers all **44 operations** in the pinned `ynab==4.4.0` SDK:
-28 reads and 16 writes across 10 API classes. A coverage test compares the
-registered operations with the installed SDK, so upgrades expose any gaps.
+Version 0.3.1 covers all **44 working operations** in the pinned `ynab==6.0.0` SDK:
+28 reads and 16 writes across 10 API classes. It leaves out `import_transactions`, which
+YNAB retired: linked accounts now import automatically. A coverage test compares the
+registered operations with the installed SDK, and a weekly check compares both with
+YNAB's live API.
 
 | Resource | Operations | Includes |
 | --- | ---: | --- |
@@ -162,10 +183,10 @@ registered operations with the installed SDK, so upgrades expose any gaps.
 | Accounts | 3 | List, retrieve, create |
 | Categories | 8 | Categories, groups, targets, monthly allocations |
 | Months | 2 | Budget-month summaries and details |
-| Payees | 4 | List, retrieve, create, update |
+| Payees | 5 | List, retrieve, create, update, delete or merge |
 | PayeeLocations | 3 | Locations by budget, payee, or ID |
 | MoneyMovements | 4 | Movement history and groups, including month filters |
-| Transactions | 11 | Queries, creation, updates, deletion, linked-account import |
+| Transactions | 10 | Queries, creation, updates, deletion |
 | ScheduledTransactions | 5 | List, retrieve, create, update, delete |
 
 Discover operations and their exact JSON input schemas without credentials:
@@ -218,7 +239,8 @@ ynab --budget BUDGET_ID api call create_scheduled_transaction \
   --data @scheduled.json --save scheduled-proposal.json
 ynab --budget BUDGET_ID api call delete_transaction \
   --params '{"transaction_id":"TRANSACTION_ID"}' --save deletion.json
-ynab --budget BUDGET_ID api call import_transactions --save import.json
+ynab --budget BUDGET_ID api call delete_payee \
+  --params '{"payee_id":"PAYEE_ID","replacement_payee_id":"OTHER_PAYEE_ID"}' --save merge.json
 ```
 
 These return proposals. Review the budget, operation, parameters, request body,
@@ -232,11 +254,23 @@ ynab changes apply new-payee.json --approve FULL_PROPOSAL_ID
 YNAB's built-in payees ("Starting Balance", "Manual Balance Adjustment" and
 "Reconciliation Balance Adjustment") are rejected by YNAB as `payee_name`, so the CLI
 refuses them while building the proposal (`reserved_payee`); use an ordinary payee name.
+Creating or renaming a payee to a name that starts with one of them, or that another payee
+already has, is refused in the same way, as are changes to transfer payees.
+
+`delete_payee` moves the payee's transactions, scheduled transactions, rename rules and
+locations to `replacement_payee_id`. Without a replacement the transactions are left with no
+payee, the rules and locations are deleted, and the preview carries a warning. The
+proposal's `before` shows both payees.
+
+Target rules apply to `create_category` and `update_category` too: send `null` to remove a
+target (0 is accepted only for a credit card's "Pay Off Balance by Date" target), a due date
+with `yearly`, and a `goal_frequency` with the date of a new target (credit card payment
+categories excepted). These checks run at preview and again before the write. They cover
+changes that are easy to misread, not every YNAB rule: YNAB can still reject a proposal, and
+its reason is reported.
 
 Updates and deletions snapshot their existing records and reject stale proposals
-before writing. Creations have no existing record to snapshot. An import proposal
-authorizes requesting the pending imports from linked accounts; the API cannot
-preview the individual transactions it will import. YNAB remains responsible for
+before writing. Creations have no existing record to snapshot. YNAB remains responsible for
 API validation and unsupported behaviors, including edits to existing split
 subtransactions. The CLI never deletes and recreates a split to work around this.
 
