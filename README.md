@@ -252,8 +252,14 @@ Creating or renaming a payee to a name that starts with one of them, or that ano
 already has, is refused in the same way, as are changes to transfer payees.
 
 `delete_payee` moves the payee's transactions, scheduled transactions, rename rules and
-locations to `replacement_payee_id`. Without a replacement they are left with no payee, and
-the rules and locations are deleted. The proposal's `before` shows both payees.
+locations to `replacement_payee_id`. Without a replacement the transactions are left with no
+payee, the rules and locations are deleted, and the preview carries a warning. The
+proposal's `before` shows both payees.
+
+Target rules apply to `create_category` and `update_category` too: send `null` to remove a
+target (0 is accepted only for a credit card's "Pay Off Balance by Date" target), a due date
+with `yearly`, and a `goal_frequency` with the date of a new target. These checks run at
+preview and again before the write.
 
 Updates and deletions snapshot their existing records and reject stale proposals
 before writing. Creations have no existing record to snapshot. YNAB remains responsible for

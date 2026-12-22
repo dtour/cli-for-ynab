@@ -368,7 +368,9 @@ def test_creation_cannot_be_replayed(api_fake):
 
 
 def test_uncertain_write_cannot_be_replayed(api_fake, monkeypatch):
-    plan = api_operations.preview(api_fake, "create_payee", BUDGET, {}, BODIES["create_payee"])
+    plan = api_operations.preview(
+        api_fake, "create_transaction", BUDGET, {}, BODIES["create_transaction"]
+    )
     invoke = Mock(side_effect=CliError("network_error", "timeout", 5))
     monkeypatch.setattr(api_fake, "invoke", invoke)
     with pytest.raises(CliError) as error:
@@ -676,7 +678,9 @@ def test_rejected_write_shows_ynab_reason_with_token_redacted(api_fake, ynab_rej
 
 
 def test_uncertain_write_failure_keeps_its_own_message_as_reason(api_fake, monkeypatch):
-    plan = api_operations.preview(api_fake, "create_payee", BUDGET, {}, BODIES["create_payee"])
+    plan = api_operations.preview(
+        api_fake, "create_transaction", BUDGET, {}, BODIES["create_transaction"]
+    )
     failure = CliError("network_error", "YNAB could not be reached reliably", 5)
     monkeypatch.setattr(api_fake, "invoke", Mock(side_effect=failure))
     with pytest.raises(CliError) as error:
@@ -879,3 +883,138 @@ def test_removing_a_target_sends_an_explicit_null(monkeypatch):
         client.target(BUDGET, GROCERIES, {"goal_target": None})
     assert transport.call_args.kwargs["body"] == {"category": {"goal_target": None}}
     client.close()
+
+
+def preview_category(api_fake, operation="update_category", **changes):
+    if operation == "create_category":
+        changes = {**BODIES[operation]["category"], **changes}
+    return api_operations.preview(
+        api_fake, operation, BUDGET, params_for(operation), {"category": changes}
+    )
+
+
+@pytest.mark.parametrize("operation", ["create_category", "update_category"])
+@pytest.mark.parametrize(
+    ("changes", "code"),
+    [
+        ({"goal_target": 0}, "invalid_target"),
+        ({"goal_target": 1000, "goal_frequency": "yearly"}, "invalid_target"),
+        ({"goal_target": 1000, "goal_target_date": "2027-06-01"}, "unsupported_target"),
+        (
+            {"goal_target": 1000, "goal_frequency": "weekly", "goal_target_date": "2027-06-01"},
+            "invalid_target",
+        ),
+    ],
+)
+def test_api_targets_ynab_would_reject_or_misread_are_refused(api_fake, operation, changes, code):
+    with pytest.raises(CliError) as error:
+        preview_category(api_fake, operation, **changes)
+    assert error.value.code == code
+
+
+def test_card_payoff_target_accepts_zero_and_a_date(api_fake):
+    api_fake.cats[GROCERIES].update(
+        goal_type="TBD", goal_target=0, category_group_name="Credit Card Payments"
+    )
+    changes = {"goal_target": 0, "goal_target_date": "2027-06-01"}
+    assert preview_category(api_fake, **changes).body == {"category": changes}
+
+
+def test_api_target_removal_uses_null(api_fake):
+    assert preview_category(api_fake, goal_target=None).body == {"category": {"goal_target": None}}
+
+
+def saved_by_an_older_version(plan, body):
+    plan.body = body
+    plan.id = plan.digest()
+    return plan
+
+
+@pytest.mark.parametrize(
+    "changes", [{"goal_target": 0}, {"goal_target": 1000, "goal_frequency": "yearly"}]
+)
+def test_proposals_saved_before_the_rules_changed_do_not_write(api_fake, changes):
+    api_fake.cats[GROCERIES].update(goal_type="NEED", goal_target=125000)
+    plan = saved_by_an_older_version(preview_category(api_fake, name="Food"), {"category": changes})
+    with pytest.raises(CliError) as error:
+        api_operations.apply(api_fake, plan, plan.id)
+    assert error.value.code == "invalid_target"
+    assert not api_fake.writes
+    assert not (config_path().parent / "changes").exists()
+
+
+@pytest.mark.parametrize("operation", ["create_payee", "update_payee"])
+def test_name_taken_after_preview_does_not_spend_the_proposal(api_fake, operation):
+    plan = api_operations.preview(
+        api_fake, operation, BUDGET, params_for(operation), {"payee": {"name": "Deli"}}
+    )
+    api_fake.payees[OTHER_PAYEE]["name"] = "DELI"
+    with pytest.raises(CliError) as error:
+        api_operations.apply(api_fake, plan, plan.id)
+    assert error.value.code == "duplicate_payee"
+    api_fake.payees[OTHER_PAYEE]["name"] = "Bakery"
+    api_operations.apply(api_fake, plan, plan.id)
+    assert len(api_fake.writes) == 1
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        ({"name": "Transfer : "}, "reserved_payee"),
+        ({"name": None}, "invalid_payee"),
+        ({"hidden": None}, "invalid_payee"),
+        ({"categorization": None}, "invalid_payee"),
+        ({"categorization": "fixed"}, "invalid_payee"),
+        ({"categorization": "fixed", "default_category_id": None}, "invalid_payee"),
+    ],
+)
+def test_payee_updates_ynab_would_reject_are_refused(api_fake, change, code):
+    with pytest.raises(CliError) as error:
+        api_operations.preview(
+            api_fake, "update_payee", BUDGET, params_for("update_payee"), {"payee": change}
+        )
+    assert error.value.code == code
+
+
+def test_fixed_categorization_can_reuse_the_payees_category(api_fake):
+    api_fake.payees[PAYEE]["default_category_id"] = GROCERIES
+    body = {"payee": {"categorization": "fixed"}}
+    plan = api_operations.preview(
+        api_fake, "update_payee", BUDGET, params_for("update_payee"), body
+    )
+    assert plan.body == body
+
+
+def call_delete_payee(**params):
+    return CliRunner().invoke(
+        cli.app,
+        ["--budget", "main", "api", "call", "delete_payee"]
+        + ["--params", json.dumps({"payee_id": PAYEE, **params})],
+    )
+
+
+def test_deletion_without_a_replacement_warns_and_null_is_refused(api_fake):
+    alone = call_delete_payee()
+    assert alone.exit_code == 0, alone.exception
+    assert "no payee" in json.loads(alone.stdout)["meta"]["warning"]
+    merged = call_delete_payee(replacement_payee_id=OTHER_PAYEE)
+    assert "warning" not in json.loads(merged.stdout)["meta"]
+    null = call_delete_payee(replacement_payee_id=None)
+    assert null.exit_code == 2
+    assert json.loads(null.stderr)["error"]["code"] == "invalid_api_input"
+
+
+@pytest.mark.parametrize("name", ["update_transaction", "update_transactions"])
+def test_automatic_api_categorization_refuses_either_transfer_marker(api_fake, name):
+    api_fake.rows[0].update(amount=1000, transfer_transaction_id="tx-2")
+    api_fake.cats[GROCERIES].update(name="Inflow: Ready to Assign", internal=True)
+    change = {"category_id": GROCERIES}
+    body = (
+        {"transaction": change}
+        if name == "update_transaction"
+        else {"transactions": [{"id": "tx-1", **change}]}
+    )
+    with pytest.raises(CliError) as error:
+        api_operations.categorize(api_fake, name, BUDGET, params_for(name), body, dry_run=False)
+    assert error.value.code == "complex_transaction"
+    assert not api_fake.writes

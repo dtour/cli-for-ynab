@@ -4,6 +4,8 @@ The test suite can only compare the catalog with the installed SDK, so it stays 
 however far YNAB moves ahead. This reads the published spec and exits 1 on any difference
 in operations, parameters, fields, enum values or field descriptions. Descriptions count
 because YNAB changes a field's rules by rewording it. The usual fix is an SDK upgrade.
+It does not see changes to routes, required fields or types, or behaviour that YNAB
+describes only in its changelog.
 """
 
 import argparse
@@ -15,6 +17,7 @@ from pathlib import Path
 import urllib3
 import yaml
 import ynab
+from pydantic import ValidationError
 
 from ynab_cli.api_registry import ENDPOINTS
 
@@ -39,6 +42,27 @@ def properties(schema: dict, schemas: dict) -> dict:
     return found
 
 
+def with_inline(schemas: dict) -> dict:
+    """Add nested objects under the names the SDK generator gives them, e.g. PayeeResponseData."""
+    found = {}
+    pending = list(schemas.items())
+    while pending:
+        name, schema = pending.pop()
+        found[name] = schema
+        for key, value in properties(schema, schemas).items():
+            if value.get("properties"):
+                pending.append((name + "".join(part.title() for part in key.split("_")), value))
+    return found
+
+
+def accepts(model, key: str, value) -> bool:
+    try:
+        model.model_validate({key: value})
+    except ValidationError as error:
+        return all(item["loc"][0] != key for item in error.errors())
+    return True
+
+
 def operation_drift(spec: dict) -> list[str]:
     live = {
         snake(operation["operationId"]): operation
@@ -59,7 +83,7 @@ def operation_drift(spec: dict) -> list[str]:
 
 
 def schema_drift(spec: dict) -> list[str]:
-    schemas = spec["components"]["schemas"]
+    schemas = with_inline(spec["components"]["schemas"])
     found = []
     for name, schema in sorted(schemas.items()):
         model = getattr(ynab, name, None)
@@ -74,6 +98,12 @@ def schema_drift(spec: dict) -> list[str]:
             live = properties(schema, schemas)
             fields = {field.alias or key: field for key, field in model.model_fields.items()}
             found += [f"field differs: {name}.{key}" for key in sorted(live.keys() ^ fields.keys())]
+            found += [
+                f"new enum value: {name}.{key}={value}"
+                for key in sorted(live.keys() & fields.keys())
+                for value in live[key].get("enum", [])
+                if not accepts(model, key, value)
+            ]
             found += [
                 f"description differs: {name}.{key}"
                 for key in sorted(live.keys() & fields.keys())

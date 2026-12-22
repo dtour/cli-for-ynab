@@ -120,28 +120,43 @@ def reject_reserved_payees(value, path: str = "body") -> None:
             reject_reserved_payees(item, f"{path}[{index}]")
 
 
-def check_payee_change(
+def check_change(
     client: Client, operation: str, budget: str, body: dict | None, before: dict | None
 ) -> None:
-    """Refuse payee changes YNAB would reject, since a rejected proposal is spent."""
-    if operation not in {"create_payee", "update_payee", "delete_payee"}:
-        return
-    current = (before or {}).get("payee", {})
-    replacement = (before or {}).get("replacement_payee", {})
-    if current.get("transfer_account_id") or replacement.get("transfer_account_id"):
+    """Refuse changes YNAB would reject or misread: at preview, and again before the write."""
+    before = before or {}
+    if operation in {"create_category", "update_category"}:
+        operations.check_target(before.get("category", {}), body["category"])
+    elif operation == "delete_payee":
+        check_payee_deletion(before["payee"], before.get("replacement_payee", {}))
+    elif operation in {"create_payee", "update_payee"}:
+        check_payee(client, budget, body["payee"], before.get("payee", {}))
+
+
+def check_payee_deletion(payee: dict, replacement: dict) -> None:
+    if payee.get("transfer_account_id") or replacement.get("transfer_account_id"):
         raise CliError(
-            "invalid_payee", "Transfer payees cannot be changed, deleted or used as a target.", 2
+            "invalid_payee", "Transfer payees cannot be deleted or used as a replacement.", 2
         )
-    if operation == "delete_payee":
-        if (current.get("name") or "").strip().casefold() in RESERVED_PAYEES:
-            raise CliError("reserved_payee", "YNAB's built-in payees cannot be deleted.", 2)
-        if replacement.get("id") == current["id"]:
-            raise CliError("invalid_payee", "Choose a different replacement payee.", 2)
-        return
-    name = body["payee"].get("name")
+    if payee["name"].strip().casefold() in RESERVED_PAYEES:
+        raise CliError("reserved_payee", "YNAB's built-in payees cannot be deleted.", 2)
+    if replacement.get("id") == payee["id"]:
+        raise CliError("invalid_payee", "Choose a different replacement payee.", 2)
+
+
+def check_payee(client: Client, budget: str, changes: dict, current: dict) -> None:
+    if current.get("transfer_account_id"):
+        raise CliError("invalid_payee", "Transfer payees cannot be changed.", 2)
+    empty = [key for key in ("name", "hidden", "categorization") if changes.get(key, "") is None]
+    if empty:
+        raise CliError("invalid_payee", f"Payee {empty[0]} cannot be null.", 2)
+    category = changes.get("default_category_id", current.get("default_category_id"))
+    if changes.get("categorization") == "fixed" and not category:
+        raise CliError("invalid_payee", "Fixed categorization needs default_category_id.", 2)
+    name = changes.get("name")
     if name is None or name == current.get("name"):
         return
-    if name.strip().casefold().startswith(("transfer : ", *RESERVED_PAYEES)):
+    if name.lstrip().casefold().startswith(("transfer : ", *RESERVED_PAYEES)):
         raise CliError(
             "reserved_payee", "Payee names cannot start with a built-in YNAB payee name.", 2
         )
@@ -177,7 +192,11 @@ def snapshot(
     if operation in SINGLE_READS:
         read, key = SINGLE_READS[operation]
         params = dict(params)
-        replacement = params.pop("replacement_payee_id", None)
+        replacement = params.pop("replacement_payee_id", "")
+        if replacement is None:
+            raise CliError(
+                "invalid_api_input", "Omit replacement_payee_id to delete without one.", 2
+            )
         before = {key: client.invoke(read, budget, params)[key]}
         if replacement:
             before["replacement_payee"] = client.invoke(read, budget, {"payee_id": replacement})[
@@ -239,7 +258,7 @@ def preview(
     else:
         identity = client.plan(budget)
     before = snapshot(client, spec.name, identity["id"], params, body)
-    check_payee_change(client, spec.name, identity["id"], body, before)
+    check_change(client, spec.name, identity["id"], body, before)
     plan = ApiProposal(
         created_at=datetime.now(UTC).isoformat(),
         budget_id=identity["id"],
@@ -289,6 +308,7 @@ def apply(client: Client, plan: ApiProposal, approval: str) -> dict:
         raise CliError(
             "stale_proposal", "The record changed since preview. Generate a new proposal.", 4
         )
+    check_change(client, plan.operation, plan.budget_id, plan.body, plan.before)
     record = {
         "proposal_id": plan.id,
         "operation": plan.operation,

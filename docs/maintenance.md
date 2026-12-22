@@ -52,7 +52,8 @@ catalog, policy, test coverage, README, and Homebrew operation-count check.
 
 The catalog test only sees the installed SDK. `uv run scripts/api_drift.py` compares the
 catalog and SDK with YNAB's live API spec, including field descriptions, because YNAB
-changes a field's rules by rewording it. It runs weekly and on pull requests as a separate
+changes a field's rules by rewording it. It does not see changes to routes, required fields
+or types, or behaviour described only in the changelog. It runs weekly and on pull requests as a separate
 check that does not block merging. When it fails, read YNAB's
 [changelog](https://api.ynab.com/#changelog), upgrade the SDK pin, and check the convenience
 commands against any rule that changed. If the SDK has not caught up yet, the check stays

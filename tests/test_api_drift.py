@@ -83,3 +83,18 @@ def test_exit_status_reflects_drift(spec, tmp_path, monkeypatch, capsys):
     with pytest.raises(SystemExit) as error:
         main()
     assert error.value.code
+
+
+def test_nested_objects_and_inline_enums_are_compared(spec):
+    schemas = spec["components"]["schemas"]
+    schemas["SaveCategory"] = {
+        "properties": {"goal_frequency": {"enum": ["monthly", "weekly", "yearly", "quarterly"]}}
+    }
+    payee = {"$ref": "#/components/schemas/Payee"}
+    schemas["PayeeResponse"] = {
+        "properties": {"data": {"properties": {"payee": payee, "merged": {"type": "boolean"}}}}
+    }
+    found = schema_drift(spec)
+    assert "new enum value: SaveCategory.goal_frequency=quarterly" in found
+    assert not any("goal_frequency=yearly" in line for line in found)
+    assert "field differs: PayeeResponseData.merged" in found

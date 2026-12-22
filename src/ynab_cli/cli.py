@@ -448,7 +448,13 @@ def api_call(
         s.output.write(result, budget=budget, operation=spec.name)
     else:
         plan = api_operations.preview(s.client, spec.name, budget, values, body)
-        write_saved_proposal(s, plan, save)
+        meta = {}
+        if spec.name == "delete_payee" and "replacement_payee_id" not in values:
+            meta["warning"] = (
+                "No replacement: this payee's transactions and scheduled transactions are left "
+                "with no payee, and its rename rules and locations are deleted."
+            )
+        write_saved_proposal(s, plan, save, **meta)
 
 
 class TransactionKind(StrEnum):

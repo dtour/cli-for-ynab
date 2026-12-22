@@ -20,6 +20,8 @@ TARGET_FIELDS = (
     "goal_day",
     "goal_cadence",
     "goal_cadence_frequency",
+    "goal_creation_month",
+    "goal_snoozed_at",
 )
 
 
@@ -75,7 +77,8 @@ def categorize(client: Client, budget: str, updates: list[dict], *, dry_run: boo
                 "category_not_found", "A category is not present in the selected budget.", 4
             )
         usable_category(category, inflow=tx["amount"] > 0)
-        if tx.get("transfer_account_id") or tx.get("subtransactions"):
+        transfer = tx.get("transfer_account_id") or tx.get("transfer_transaction_id")
+        if transfer or tx.get("subtransactions"):
             raise CliError(
                 "complex_transaction",
                 f"Transaction {tx['id']} is a transfer or split; "
@@ -105,9 +108,35 @@ def categorize(client: Client, budget: str, updates: list[dict], *, dry_run: boo
 
 def check_schedule(frequency: str | None, due: str | None) -> None:
     if frequency == "yearly" and not due:
-        raise CliError("invalid_target", "A yearly target needs --due, its next due date.", 2)
+        raise CliError(
+            "invalid_target",
+            "A yearly target needs its next due date (--due, or goal_target_date in JSON).",
+            2,
+        )
     if frequency == "weekly" and due:
         raise CliError("invalid_target", "A weekly target cannot have a due date.", 2)
+
+
+def check_target(category: dict, changes: dict) -> None:
+    """Refuse target changes that YNAB rejects, or reads differently from how they look."""
+    frequency, due = changes.get("goal_frequency"), changes.get("goal_target_date")
+    check_schedule(frequency, due)
+    card = category.get("category_group_name") == "Credit Card Payments"
+    current = category.get("goal_type")
+    if changes.get("goal_target") == 0 and not (card and current == "TBD"):
+        raise CliError(
+            "invalid_target",
+            "YNAB removes a target set to 0. To remove it, send null (or use --amount 0).",
+            2,
+        )
+    # A new dated target repeats monthly, except on a credit card payment category.
+    if due and not frequency and not current and not card:
+        raise CliError(
+            "unsupported_target",
+            "YNAB's API cannot create a one-off target: this would ask for the full amount every "
+            "month. Create it in YNAB's app, or set a monthly or yearly frequency.",
+            2,
+        )
 
 
 class Operation(BaseModel):
@@ -228,19 +257,7 @@ def target(client: Client, budget: str, category_id: str, changes: dict) -> Oper
     usable_category(category)
     if category.get("goal_type") == "DEBT" and set(changes) != {"goal_target"}:
         raise CliError("unsupported_target", "Loan payment targets accept only an amount.", 2)
-    # YNAB makes a new dated target repeat monthly, except on a credit card payment category.
-    if (
-        not category.get("goal_type")
-        and category.get("category_group_name") != "Credit Card Payments"
-        and "goal_target_date" in changes
-        and "goal_frequency" not in changes
-    ):
-        raise CliError(
-            "unsupported_target",
-            "YNAB's API cannot create a one-off target: this would ask for the full amount every "
-            "month. Create it in YNAB's app, or repeat it with --frequency monthly or yearly.",
-            2,
-        )
+    check_target(category, changes)
     return Operation(
         kind="target",
         category_id=category["id"],
@@ -284,7 +301,9 @@ def apply(client: Client, plan: Proposal, approval: str) -> dict:
         if op.kind == "allocation" and current["budgeted"] == op.after["budgeted"]:
             skipped.append(index)
             continue
-        if any(current.get(key) != value for key, value in op.before.items()):
+        if current["name"] != op.category_name or any(
+            current.get(key) != value for key, value in op.before.items()
+        ):
             raise CliError(
                 "stale_proposal",
                 "A category changed since preview. Generate a new proposal.",

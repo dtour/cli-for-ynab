@@ -39,7 +39,12 @@ def test_routine_categorization_cannot_change_other_fields(fake, extra):
 
 
 @pytest.mark.parametrize(
-    "extra", [{"subtransactions": [{"id": "split"}]}, {"transfer_account_id": "account-2"}]
+    "extra",
+    [
+        {"subtransactions": [{"id": "split"}]},
+        {"transfer_account_id": "account-2"},
+        {"transfer_account_id": None, "transfer_transaction_id": "tx-2"},
+    ],
 )
 def test_categorization_preserves_splits_and_transfers(fake, extra):
     fake.rows[0].update(extra)
@@ -230,3 +235,23 @@ def test_saved_target_proposals_ynab_would_reject_or_misread_are_invalid(fake, a
     with pytest.raises(CliError) as error:
         operations.load_proposal(plan.model_dump())
     assert error.value.code == "invalid_proposal"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"name": "Rent"},
+        {"goal_creation_month": "2026-12-01"},
+        {"goal_snoozed_at": "2026-12-01T00:00:00Z"},
+        {"goal_target": 5000},
+    ],
+)
+def test_target_removal_goes_stale_when_the_target_was_replaced(fake, change):
+    fake.cats[GROCERIES].update(goal_type="NEED", goal_target=1000)
+    op = operations.target(fake, BUDGET, GROCERIES, {"goal_target": None})
+    plan = operations.proposal(fake, BUDGET, [op])
+    fake.cats[GROCERIES].update(change)
+    with pytest.raises(CliError) as error:
+        operations.apply(fake, plan, plan.id)
+    assert error.value.code == "stale_proposal"
+    assert not fake.writes
