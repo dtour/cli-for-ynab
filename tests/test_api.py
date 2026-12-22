@@ -912,10 +912,9 @@ def test_api_targets_ynab_would_reject_or_misread_are_refused(api_fake, operatio
     assert error.value.code == code
 
 
-def test_card_payoff_target_accepts_zero_and_a_date(api_fake):
-    api_fake.cats[GROCERIES].update(
-        goal_type="TBD", goal_target=0, category_group_name="Credit Card Payments"
-    )
+@pytest.mark.parametrize("goal_type", [None, "MF", "TBD"])
+def test_card_payoff_target_accepts_zero_and_a_date(api_fake, goal_type):
+    api_fake.cats[GROCERIES].update(goal_type=goal_type, category_group_name="Credit Card Payments")
     changes = {"goal_target": 0, "goal_target_date": "2027-06-01"}
     assert preview_category(api_fake, **changes).body == {"category": changes}
 

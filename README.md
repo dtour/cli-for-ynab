@@ -120,8 +120,9 @@ Loan payment targets accept an amount only. Other target combinations remain
 subject to YNAB's API validation.
 
 YNAB's API cannot create a one-off target such as "Have a balance of 12,000 by June". On a
-category with no target it always creates a repeating one, so `--due` there needs
-`--frequency`, and an amount on its own carries a warning that it is monthly. Create one-off
+category with no target it creates a repeating one, so `--due` there needs `--frequency`,
+and an amount on its own carries a warning that it is monthly. Credit card payment
+categories are the exception: a dated target there is "Pay Off Balance by Date". Create one-off
 targets in YNAB's own apps; `--amount` and `--due` can then change them, and YNAB keeps
 their schedule. The API also cannot snooze a target or hide a category.
 
@@ -258,8 +259,10 @@ proposal's `before` shows both payees.
 
 Target rules apply to `create_category` and `update_category` too: send `null` to remove a
 target (0 is accepted only for a credit card's "Pay Off Balance by Date" target), a due date
-with `yearly`, and a `goal_frequency` with the date of a new target. These checks run at
-preview and again before the write.
+with `yearly`, and a `goal_frequency` with the date of a new target (credit card payment
+categories excepted). These checks run at preview and again before the write. They cover
+changes that are easy to misread, not every YNAB rule: YNAB can still reject a proposal, and
+its reason is reported.
 
 Updates and deletions snapshot their existing records and reject stale proposals
 before writing. Creations have no existing record to snapshot. YNAB remains responsible for

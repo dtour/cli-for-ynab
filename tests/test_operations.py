@@ -255,3 +255,15 @@ def test_target_removal_goes_stale_when_the_target_was_replaced(fake, change):
         operations.apply(fake, plan, plan.id)
     assert error.value.code == "stale_proposal"
     assert not fake.writes
+
+
+def test_card_target_is_rechecked_if_the_category_leaves_the_card_group(fake):
+    fake.cats[GROCERIES]["category_group_name"] = "Credit Card Payments"
+    changes = {"goal_target": 12000000, "goal_target_date": "2027-06-01"}
+    op = operations.target(fake, BUDGET, GROCERIES, changes)
+    plan = operations.proposal(fake, BUDGET, [op])
+    fake.cats[GROCERIES]["category_group_name"] = "Living"
+    with pytest.raises(CliError) as error:
+        operations.apply(fake, plan, plan.id)
+    assert error.value.code == "unsupported_target"
+    assert not fake.writes

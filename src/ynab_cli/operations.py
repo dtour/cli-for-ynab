@@ -123,7 +123,8 @@ def check_target(category: dict, changes: dict) -> None:
     check_schedule(frequency, due)
     card = category.get("category_group_name") == "Credit Card Payments"
     current = category.get("goal_type")
-    if changes.get("goal_target") == 0 and not (card and current == "TBD"):
+    # A card's "Pay Off Balance by Date" target may be 0, because the balance sets it.
+    if changes.get("goal_target") == 0 and not (card and (due or current == "TBD")):
         raise CliError(
             "invalid_target",
             "YNAB removes a target set to 0. To remove it, send null (or use --amount 0).",
@@ -298,6 +299,8 @@ def apply(client: Client, plan: Proposal, approval: str) -> dict:
             plan.budget_id, op.category_id, parse_date(op.month) if op.month else None
         )
         usable_category(current)
+        if op.kind == "target":
+            check_target(current, op.after)
         if op.kind == "allocation" and current["budgeted"] == op.after["budgeted"]:
             skipped.append(index)
             continue
